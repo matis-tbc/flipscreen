@@ -62,7 +62,7 @@ class DeviceSpec:
     # Placement in the hall
     drum_center_z_m: float = 2.5
     aperture_world_deg: float = 135.0
-    proscenium_y_m: float = -1.95
+    proscenium_y_m: float = -2.15
     frame_height_m: float = 5.0
     machine_width_m: float = 3.2
     jet_standoff_m: float = 0.10  # gap between the snap arc and the jet array
