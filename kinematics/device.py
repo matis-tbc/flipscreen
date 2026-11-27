@@ -63,6 +63,8 @@ class DeviceSpec:
     drum_center_z_m: float = 2.5
     aperture_world_deg: float = 135.0
     proscenium_y_m: float = -2.15
+    proscenium_lip_m: float = 0.07
+    proscenium_skirt_m: float = 1.2
     frame_height_m: float = 5.0
     machine_width_m: float = 3.2
     jet_standoff_m: float = 0.10  # gap between the snap arc and the jet array
@@ -197,7 +199,10 @@ class DeviceSpec:
         h = self.leaf_height_m / 2.0
         border = 0.35
         out.append(Fixture2D("proscenium_top", (((py, cz + h + 0.02), (py, cz + h + border)),), 0.03, (-w - border, w + border)))
-        out.append(Fixture2D("proscenium_bottom", (((py, cz - h - border), (py, cz - h - 0.02)),), 0.03, (-w - border, w + border)))
+        # bottom bezel: a lip over the screen's bottom edge hides the just-snapped
+        # leaves lying there, and the skirt below hides the re-cocking pack
+        out.append(Fixture2D("proscenium_bottom", (((py, cz - h - self.proscenium_skirt_m), (py, cz - h + self.proscenium_lip_m)),),
+                             0.03, (-w - border, w + border)))
 
         # Wipe blade: a fixed solvent-wet blade parallel to the axis, just inside
         # the tip circle where a snapping leaf passes radial (tip radius = R+L).
