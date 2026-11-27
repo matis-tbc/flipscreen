@@ -1,0 +1,115 @@
+# FLIPSCREEN shot list. Film-global curves live here; every frame is derived.
+# Frames are film frames at 30 fps (75 s = 2250 frames). Shot ranges are [start, end).
+
+fps: 30
+t0: 2.5            # device time (s) at film frame 0; makes the lag math land (content_frame >= 15)
+resolution: [1920, 1080]
+
+# time_scale: device seconds per film second. Constant or smoothstep ramp segments (F7).
+time_scale:
+  - {from: 0,    to: 780,  const: 1.0}            # shots 1-3
+  - {from: 780,  to: 825,  ramp: [1.0, 0.002]}    # shot 4: time stops, eased over 1.5 s
+  - {from: 825,  to: 1440, const: 0.002}          # shot 4 rest + shot 5
+  - {from: 1440, to: 1680, ramp: [0.002, 1.0]}    # shot 6: back up to speed (48-56 s)
+  - {from: 1680, to: 2250, const: 1.0}            # shot 6 tail + shot 7
+
+# Content: the screen source (test clip until M3). A playlist is concatenated in order.
+content:
+  playlist:
+    - {path: content, frames: 1650}
+
+# Camera timing keys, per shot: [frame, value] or [frame, value, interp].
+#   phase (ms of device time): number | "sync" | "sync+N" | "align:F:OFFSET"
+#     sync         -> phi_sync: the flash sits mid-window for every row
+#     align:F:O    -> constant phase putting device time at film frame F on mid-hold + O ms
+#   shutter (deg), rolling (Cycles rolling_shutter_duration d)
+#   interp: linear (default), smooth, quad_in. A key holds until the next key.
+shots:
+  - id: s01
+    name: COLD OPEN
+    frames: [0, 240]
+    engine: EEVEE
+    method: simple
+    phase: [[0, sync]]
+    shutter: [[0, 180]]
+    rolling: [[0, 0.65]]
+    camera:
+      - {frame: 0, pos: [0.0, -15.0, 3.2], target: [0.0, -0.5, 3.6], lens: 35}
+
+  - id: s02
+    name: PUSH
+    frames: [240, 540]
+    engine: CYCLES
+    method: simple
+    phase: [[240, sync]]
+    shutter: [[240, 180]]
+    rolling: [[240, 0.65]]
+    camera:
+      - {frame: 240, pos: [0.0, -12.0, 3.4], target: [0.0, -0.5, 3.63], lens: 40}
+      - {frame: 539, pos: [0.0, -6.2, 3.6], target: [0.0, -0.5, 3.63], lens: 40, interp: smooth}
+
+  - id: s03
+    name: DRIFT
+    frames: [540, 780]
+    engine: CYCLES
+    method: composite
+    # Starts clean (sync, d 0.65), then the phase slips 3 periods with a quadratic
+    # ease-in while d eases to 0.3: a dark band climbs, then the image rolls and tears.
+    phase: [[540, sync], [570, sync], [780, "sync+100", quad_in]]
+    shutter: [[540, 180]]
+    rolling: [[540, 0.65], [570, 0.65], [660, 0.3, smooth]]
+    camera:
+      - {frame: 540, pos: [0.0, -5.6, 3.6], target: [0.0, -0.5, 3.63], lens: 40}
+      - {frame: 779, pos: [0.0, -5.0, 3.62], target: [0.0, -0.5, 3.63], lens: 40, interp: smooth}
+
+  - id: s04
+    name: TIME STOPS
+    frames: [780, 1140]
+    engine: CYCLES
+    method: {composite: [780, 825], simple: [825, 1140]}
+    # One slow strobe "lightning" flash: align so it lands at 32 s (frame 960).
+    phase: [[780, "align:960:0"]]
+    shutter: [[780, 180]]
+    rolling: [[780, 0.65]]
+    camera:
+      - {frame: 780, pos: [-3.2, -3.4, 3.1], target: [0.0, -1.0, 3.2], lens: 32}
+      - {frame: 1139, pos: [2.8, -2.9, 4.3], target: [0.0, -1.0, 3.3], lens: 32, interp: smooth}
+
+  - id: s05
+    name: MACRO, AT THE PRINT GATE
+    frames: [1140, 1440]
+    engine: CYCLES
+    method: simple
+    # Jets start about 1 s in, the leaf releases near 44 s and snaps away by 48 s.
+    phase: [[1140, "align:1140:-4.5"]]
+    shutter: [[1140, 180]]
+    rolling: [[1140, 0.65]]
+    camera:
+      - {frame: 1140, pos: [1.55, 0.75, 1.55], target: [0.6, 0.47, 1.35], lens: 100}
+      - {frame: 1439, pos: [1.5, 0.8, 1.45], target: [0.55, 0.47, 1.3], lens: 100, interp: smooth}
+
+  - id: s06
+    name: THE MACHINE
+    frames: [1440, 1860]
+    engine: CYCLES
+    method: {composite: [1440, 1830], simple: [1830, 1860]}
+    # Unsynced while speeding up; 360 deg global-shutter smear from 56 s; at 61 s
+    # shutter 360 -> 180 and phase -> sync over 3 frames: the machine freezes.
+    phase: [[1440, 0.0], [1830, 0.0], [1833, sync, smooth]]
+    shutter: [[1440, 180], [1560, 180], [1680, 360, smooth], [1830, 360], [1833, 180, smooth]]
+    rolling: [[1440, 0.65], [1560, 0.65], [1680, 1.0, smooth], [1830, 1.0], [1833, 0.65, smooth]]
+    camera:
+      - {frame: 1440, pos: [2.2, -3.6, 2.6], target: [0.0, 0.0, 2.6], lens: 28}
+      - {frame: 1859, pos: [9.0, -15.5, 6.8], target: [0.0, 0.0, 2.5], lens: 28, interp: smooth}
+
+  - id: s07
+    name: HERO + NAME
+    frames: [1860, 2250]
+    engine: CYCLES
+    method: simple
+    phase: [[1860, sync]]
+    shutter: [[1860, 180]]
+    rolling: [[1860, 0.65]]
+    camera:
+      - {frame: 1860, pos: [-7.5, -9.5, 2.0], target: [0.0, -0.5, 3.0], lens: 45}
+      - {frame: 2249, pos: [-6.8, -8.8, 2.2], target: [0.0, -0.5, 3.0], lens: 45, interp: smooth}
