@@ -953,31 +953,31 @@ Conflict flags: both lanes read kinematics/device.py; only Lane A writes it.
 ## Implementation Tasks
 Synthesized from this review's findings. Each task derives from a specific finding above. Run with Claude Code; checkbox as you ship.
 
-- [ ] **T1 (P1, human: ~15min / CC: ~2min)**: content: Generate the 1650-frame numbered test clip
+- [x] **T1 (P1, human: ~15min / CC: ~2min)**: content: Generate the 1650-frame numbered test clip
   - Surfaced by: Scope Challenge F1 (D3)
   - Files: content/ (generated, gitignored), a scripts note in README
   - Verify: 1650 PNGs at 1280x720; frame 0 and 1649 show their numbers
-- [ ] **T2 (P1, human: ~3h / CC: ~15min)**: kinematics/timing.py: Piecewise constant/smoothstep segments with closed-form integrals and Fractions
+- [x] **T2 (P1, human: ~3h / CC: ~15min)**: kinematics/timing.py: Piecewise constant/smoothstep segments with closed-form integrals and Fractions
   - Surfaced by: Code Quality F7 (D8)
   - Files: kinematics/timing.py, tests/test_timing.py
   - Verify: pytest tests/test_timing.py
-- [ ] **T3 (P1, human: ~4h / CC: ~20min)**: kinematics/camera.py: Single owner of S, d, phi_sync, row windows, flashes, masks, STROBE border
+- [x] **T3 (P1, human: ~4h / CC: ~20min)**: kinematics/camera.py: Single owner of S, d, phi_sync, row windows, flashes, masks, STROBE border
   - Surfaced by: Architecture F2/F3 (D5, D4), Performance F10 (D11)
   - Files: kinematics/camera.py, tests/test_camera.py
   - Verify: pytest tests/test_camera.py
-- [ ] **T4 (P2, human: ~1h / CC: ~5min)**: kinematics/device.py: DeviceSpec derived values + ticker()
+- [x] **T4 (P2, human: ~1h / CC: ~5min)**: kinematics/device.py: DeviceSpec derived values + ticker()
   - Surfaced by: Architecture F4 (D7)
   - Files: kinematics/device.py, tests/test_device.py
   - Verify: pytest tests/test_device.py
-- [ ] **T5 (P1, human: ~3h / CC: ~15min)**: blender/render_queue.py: 50-frame chunks, .part rename, resume validation, caffeinate
+- [x] **T5 (P1, human: ~3h / CC: ~15min)**: blender/render_queue.py: 50-frame chunks, .part rename, resume validation, caffeinate
   - Surfaced by: Architecture F6 (D6)
   - Files: blender/render_queue.py, tests/test_render_queue.py
   - Verify: pytest tests/test_render_queue.py (truncated-file case)
-- [ ] **T6 (P2, human: ~2h / CC: ~10min)**: blender/comp.py: Sidecar-only composite + compositor Denoise per light group
+- [x] **T6 (P2, human: ~2h / CC: ~10min)**: blender/comp.py: Sidecar-only composite + compositor Denoise per light group
   - Surfaced by: Architecture F2, F5
   - Files: blender/comp.py, tests/test_comp.py
   - Verify: pytest tests/test_comp.py
-- [ ] **T7 (P2, human: ~3h / CC: ~15min)**: tests: `-m blender` toy-rig smoke test
+- [x] **T7 (P2, human: ~3h / CC: ~15min)**: tests: `-m blender` toy-rig smoke test
   - Surfaced by: Test review F8 (D9)
   - Files: tests/test_blender_smoke.py
   - Verify: pytest -m blender
