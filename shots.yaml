@@ -92,7 +92,7 @@ shots:
     name: THE MACHINE
     frames: [1440, 1860]
     engine: CYCLES
-    method: {composite: [1440, 1830], simple: [1830, 1860]}
+    method: {composite: [1440, 1833], simple: [1833, 1860]}
     # Unsynced while speeding up; 360 deg global-shutter smear from 56 s; at 61 s
     # shutter 360 -> 180 and phase -> sync over 3 frames: the machine freezes.
     phase: [[1440, 0.0], [1830, 0.0], [1833, sync, smooth]]
