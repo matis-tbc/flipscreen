@@ -16,7 +16,7 @@ tip forward (downstream); the leaf's world direction is phi + psi.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from fractions import Fraction
 
 
@@ -69,7 +69,6 @@ class DeviceSpec:
     machine_width_m: float = 3.2
     jet_standoff_m: float = 0.10  # gap between the snap arc and the jet array
     wipe_blade_radius_m: float = 1.97  # from the drum axis
-    extra: dict = field(default_factory=dict)
 
     # ---- derived timing -------------------------------------------------
     @property
@@ -161,10 +160,6 @@ class DeviceSpec:
         )
 
     # ---- world geometry -------------------------------------------------
-    @property
-    def drum_center(self) -> tuple:
-        return (0.0, 0.0, self.drum_center_z_m)
-
     def world_deg(self, alpha_deg: float) -> float:
         return self.aperture_world_deg + alpha_deg
 
@@ -239,10 +234,13 @@ class DeviceSpec:
         """Axis-aligned world box around everything the aperture strobe lights:
         the held leaf, the strobe bars and the haze between it and the proscenium.
         Returns ((xmin, ymin, zmin), (xmax, ymax, zmax))."""
+        # Generous on purpose: a 40 deg strobe cone spills past the screen edges
+        # into the drum behind it and the haze in front (red-team review). M0(c)
+        # diffs a full-frame STROBE render against this border on an s04/s06 frame.
         cx, cy, cz = self.screen_center()
-        w = self.leaf_width_m / 2.0 + 0.3
-        h = self.leaf_height_m / 2.0 + 0.4
-        return ((-w, self.proscenium_y_m - 0.4, cz - h), (w, cy + 0.15, cz + h))
+        w = self.leaf_width_m / 2.0 + 0.6
+        h = self.leaf_height_m / 2.0 + 0.8
+        return ((-w, self.proscenium_y_m - 0.4, cz - h), (w, cy + 1.0, cz + h))
 
 
 SPEC = DeviceSpec()

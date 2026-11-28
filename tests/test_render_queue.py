@@ -1,3 +1,5 @@
+import json
+import os
 import sys
 from pathlib import Path
 
@@ -7,6 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "blender"))
 import render_queue as rq  # noqa: E402
+from fakes import fake_exe  # noqa: E402
 
 from kinematics.camera import CameraTiming, dump_sidecar  # noqa: E402
 
@@ -112,10 +115,168 @@ def test_chunks():
 
 
 def test_dry_run_reports_pending(cam, tmp_path):
-    meta = tmp_path / "meta" / "s02"
-    meta.mkdir(parents=True)
+    blend = _baked_shot(cam, tmp_path)
+    todo = rq.main(["--shot", "s02", "--blend", str(blend), "--meta", str(tmp_path / "meta"),
+                    "--out", str(tmp_path / "out"), "--dry-run", "--no-caffeinate"])
+    assert todo == [400, 401]
+
+
+# ---- review fixes (2026-11-27): output binding, baked range, lock, retry -------
+
+def _stamp(sidecar_sha="s1", bake="b1", samples=0):
+    return {"sidecar": sidecar_sha, "bake": bake, "samples": samples}
+
+
+def test_output_is_current_only_with_matching_manifest(tmp_path):
+    p = tmp_path / "0400.exr"
+    write_exr(p, rq.MAIN_LAYERS_CYCLES)
+    st = _stamp()
+    assert not rq.output_current(p, rq.MAIN_LAYERS_CYCLES, st)  # no manifest
+    rq.write_manifest(p, st)
+    assert rq.output_current(p, rq.MAIN_LAYERS_CYCLES, st)
+    assert not rq.output_current(p, rq.MAIN_LAYERS_CYCLES, _stamp(sidecar_sha="s2"))  # sidecar changed
+    assert not rq.output_current(p, rq.MAIN_LAYERS_CYCLES, _stamp(bake="b2"))  # shot rebaked
+    assert not rq.output_current(p, rq.MAIN_LAYERS_CYCLES, _stamp(samples=64))  # preview vs final
+    rq.manifest_path(p).write_text("{oops")
+    assert not rq.output_current(p, rq.MAIN_LAYERS_CYCLES, st)
+
+
+def test_stale_outputs_are_pending(cam, tmp_path):
+    meta, out = tmp_path / "meta", tmp_path / "out"
+    meta.mkdir(); out.mkdir()
     for f in (400, 401):
         (meta / f"{f:04d}.json").write_text(dump_sidecar(cam.sidecar(f)))
-    todo = rq.main(["--shot", "s02", "--meta", str(tmp_path / "meta"), "--out", str(tmp_path / "out"),
-                    "--dry-run", "--no-caffeinate"])
-    assert todo == [400, 401]
+    sidecars = rq.load_frame_sidecars(meta, [400, 401])
+    stamps = {f: rq.frame_stamp(meta, f, "bakeA", 0) for f in (400, 401)}
+    for f in (400, 401):
+        for p, layers, _ in rq.expected_outputs(sidecars[f], out):
+            write_exr(p, layers)
+            rq.write_manifest(p, stamps[f])
+    assert rq.pending_frames(sidecars, out, stamps) == []
+    # editing a sidecar (e.g. a shots.yaml tweak) makes that frame stale
+    (meta / "0401.json").write_text(dump_sidecar(cam.sidecar(401)) + "\n")
+    stamps = {f: rq.frame_stamp(meta, f, "bakeA", 0) for f in (400, 401)}
+    assert rq.pending_frames(sidecars, out, stamps) == [401]
+    # a rebaked shot makes every frame stale
+    stamps = {f: rq.frame_stamp(meta, f, "bakeB", 0) for f in (400, 401)}
+    assert rq.pending_frames(sidecars, out, stamps) == [400, 401]
+
+
+def _baked_shot(cam, tmp_path, frames=(400, 401), baked=(400, 402)):
+    meta = tmp_path / "meta" / "s02"
+    meta.mkdir(parents=True)
+    for f in frames:
+        (meta / f"{f:04d}.json").write_text(dump_sidecar(cam.sidecar(f)))
+    blend = tmp_path / "s02.blend"
+    blend.write_bytes(b"BLENDER")
+    (tmp_path / "s02.bake.json").write_text(json.dumps(
+        {"bake_id": "bakeA", "shot": "s02", "frames": list(baked)}))
+    return blend
+
+
+def test_frames_outside_the_baked_range_are_refused(cam, tmp_path):
+    blend = _baked_shot(cam, tmp_path, frames=(400, 401, 402, 403), baked=(400, 402))
+    with pytest.raises(SystemExit, match="not baked"):
+        rq.main(["--shot", "s02", "--blend", str(blend), "--meta", str(tmp_path / "meta"),
+                 "--out", str(tmp_path / "out"), "--dry-run", "--no-caffeinate"])
+
+
+def test_missing_bake_record_is_refused(cam, tmp_path):
+    blend = _baked_shot(cam, tmp_path)
+    (tmp_path / "s02.bake.json").unlink()
+    with pytest.raises(SystemExit, match="bake"):
+        rq.main(["--shot", "s02", "--blend", str(blend), "--meta", str(tmp_path / "meta"),
+                 "--out", str(tmp_path / "out"), "--dry-run", "--no-caffeinate"])
+
+
+def test_incomplete_chunk_retries_then_exits_and_cleans_up(cam, tmp_path):
+    blend = _baked_shot(cam, tmp_path)
+    calls = tmp_path / "calls"
+    fake = fake_exe(tmp_path / "fakeblender", [("append", calls, "call"), ("echo", "FRAME_DONE 400 0.1")], 1)
+    with pytest.raises(SystemExit, match="incomplete"):
+        rq.main(["--shot", "s02", "--blend", str(blend), "--meta", str(tmp_path / "meta"),
+                 "--out", str(tmp_path / "out"), "--logs", str(tmp_path / "logs"),
+                 "--blender", str(fake), "--retries", "2", "--no-caffeinate"])
+    assert len(calls.read_text().split()) == 3  # first try + 2 retries
+    assert not list((tmp_path / "out" / "s02").glob(".job_*"))
+    assert not (tmp_path / "out" / "s02" / ".lock").exists()
+    log = (tmp_path / "logs" / "s02.jsonl").read_text()
+    assert '"incomplete": [400, 401]' in log
+
+
+# ---- re-review fixes (cycle 2) ---------------------------------------------------
+
+def test_os_lock_held_by_another_process_refuses(cam, tmp_path):
+    import subprocess
+    blend = _baked_shot(cam, tmp_path)
+    out = tmp_path / "out" / "s02"
+    out.mkdir(parents=True)
+    code = ("import sys, time; sys.path.insert(0, sys.argv[1]); from pathlib import Path; import render_queue as rq; "
+            "h = rq.try_lock(Path(sys.argv[2])); print('held' if h else 'busy', flush=True); time.sleep(30)")
+    holder = subprocess.Popen([sys.executable, "-c", code, str(Path(rq.__file__).parent), str(out / ".lock")],
+                              stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        with pytest.raises(SystemExit, match="locked"):
+            rq.main(["--shot", "s02", "--blend", str(blend), "--meta", str(tmp_path / "meta"),
+                     "--out", str(tmp_path / "out"), "--logs", str(tmp_path / "logs"), "--no-caffeinate"])
+    finally:
+        holder.kill()
+        holder.wait()
+    # a stale lock file from a dead process (or a reused pid) never blocks
+    (out / ".lock").write_text(str(os.getpid()))
+    h = rq.try_lock(out / ".lock")
+    assert h is not None
+    rq.release_lock(h)
+
+
+def test_hung_worker_is_killed_and_retried(cam, tmp_path):
+    import time
+    blend = _baked_shot(cam, tmp_path)
+    calls = tmp_path / "calls"
+    fake = fake_exe(tmp_path / "hang", [("append", calls, "call"), ("sleep", 30)], 0)
+    t0 = time.time()
+    with pytest.raises(SystemExit, match="incomplete"):
+        rq.main(["--shot", "s02", "--blend", str(blend), "--meta", str(tmp_path / "meta"),
+                 "--out", str(tmp_path / "out"), "--logs", str(tmp_path / "logs"), "--blender", str(fake),
+                 "--retries", "1", "--stall-minutes", "0.02", "--no-caffeinate"])
+    assert time.time() - t0 < 20
+    assert len(calls.read_text().split()) == 2
+    assert "stalled" in (tmp_path / "logs" / "s02.jsonl").read_text()
+
+
+def test_one_failing_chunk_does_not_stop_the_rest(cam, tmp_path):
+    blend = _baked_shot(cam, tmp_path)
+    calls = tmp_path / "calls"
+    fake = fake_exe(tmp_path / "fail", [("append", calls, "call")], 1)
+    with pytest.raises(SystemExit, match="400, 401"):
+        rq.main(["--shot", "s02", "--blend", str(blend), "--meta", str(tmp_path / "meta"),
+                 "--out", str(tmp_path / "out"), "--logs", str(tmp_path / "logs"), "--blender", str(fake),
+                 "--chunk", "1", "--retries", "0", "--no-caffeinate"])
+    assert len(calls.read_text().split()) == 2  # both chunks were attempted
+
+
+def test_replace_retries_transient_permission_errors(tmp_path, monkeypatch):
+    src, dst = tmp_path / "a", tmp_path / "b"
+    src.write_text("x")
+    real = os.replace
+    fails = {"n": 2}
+
+    def flaky(a, b):
+        if fails["n"]:
+            fails["n"] -= 1
+            raise PermissionError("locked by a scanner")
+        return real(a, b)
+    monkeypatch.setattr(rq.os, "replace", flaky)
+    rq.replace_retry(src, dst, delay=0.01)
+    assert dst.read_text() == "x"
+
+
+def test_stamp_hashes_the_text_it_parses(cam, tmp_path):
+    meta = tmp_path / "meta"
+    meta.mkdir()
+    text = dump_sidecar(cam.sidecar(400))
+    (meta / "0400.json").write_text(text)
+    sc, t = rq.load_frame(meta, 400)
+    assert t == text and sc["frame"] == 400
+    assert rq.stamp_for(t, "b", 0)["sidecar"] == rq.sha256_text(text)

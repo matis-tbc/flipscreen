@@ -68,7 +68,8 @@ shots:
     engine: CYCLES
     method: {composite: [780, 825], simple: [825, 1140]}
     # One slow strobe "lightning" flash: align so it lands at 32 s (frame 960).
-    phase: [[780, "align:960:0"]]
+    # Opens synced (no black frames at the hard cut), eases to the alignment by the ramp's end.
+    phase: [[780, sync], [825, "align:960:0", smooth]]
     shutter: [[780, 180]]
     rolling: [[780, 0.65]]
     camera:
@@ -92,12 +93,17 @@ shots:
     name: THE MACHINE
     frames: [1440, 1860]
     engine: CYCLES
-    method: {composite: [1440, 1833], simple: [1833, 1860]}
-    # Unsynced while speeding up; 360 deg global-shutter smear from 56 s; at 61 s
-    # shutter 360 -> 180 and phase -> sync over 3 frames: the machine freezes.
-    phase: [[1440, 0.0], [1830, 0.0], [1833, sync, smooth]]
-    shutter: [[1440, 180], [1560, 180], [1680, 360, smooth], [1830, 360], [1833, 180, smooth]]
-    rolling: [[1440, 0.65], [1560, 0.65], [1680, 1.0, smooth], [1830, 1.0], [1833, 0.65, smooth]]
+    method: {composite: [1440, 1834], simple: [1834, 1860]}
+    # Unsynced while speeding up; 360 deg global-shutter smear from 56 s through
+    # frame 1830 (61 s); then the shutter closes 360 -> 180 over frames 1831-1834
+    # and the machine freezes. A 360 deg shutter catches exactly one flash per row
+    # whatever the phase, so the phase settles to the 180 deg sync value (flash a
+    # quarter frame into the exposure) during the speed-up, where it cannot be
+    # seen. Moving it during the 360 deg run would shrink an exposure below one
+    # strobe period and black out a frame.
+    phase: [[1440, 0.0], [1680, "align:1680:-8.333333333", smooth], [1834, sync]]
+    shutter: [[1440, 180], [1560, 180], [1680, 360, smooth], [1831, 360], [1834, 180, smooth]]
+    rolling: [[1440, 0.65], [1560, 0.65], [1680, 1.0, smooth], [1831, 1.0], [1834, 0.65, smooth]]
     camera:
       - {frame: 1440, pos: [2.2, -3.6, 2.6], target: [0.0, 0.0, 2.6], lens: 28}
       - {frame: 1859, pos: [9.0, -15.5, 6.8], target: [0.0, 0.0, 2.5], lens: 28, interp: smooth}

@@ -93,3 +93,12 @@ def test_rejects_frames_outside_film(curve):
         curve.device_time(2251)
     with pytest.raises(ValueError):
         curve.device_time(-1)
+
+
+def test_config_guards():
+    with pytest.raises(ValueError):
+        TimeCurve([Segment(Fraction(5), Fraction(10), Fraction(1), Fraction(1))], 0)
+    with pytest.raises(ValueError):
+        TimeCurve([Segment(Fraction(0), Fraction(10), Fraction(0), Fraction(0))], 0)
+    with pytest.raises(ValueError):
+        TimeCurve.from_config({"t0": 0, "time_scale": [{"from": 0, "to": 10}]})

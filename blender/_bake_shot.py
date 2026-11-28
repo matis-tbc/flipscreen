@@ -1,14 +1,13 @@
 """Blender side of build_shots.py: key the rig for one shot, save the shot file.
 
-    blender -b --factory-startup assets/flipscreen.blend --python blender/_bake_shot.py -- PLAN.json OUT.blend
+    blender -b --factory-startup assets/flipscreen.blend --python blender/_bake_shot.py -- PLAN.json OUT.blend BAKE_ID
 """
 import json
-import math
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _bpy_common import CONSTANT, LINEAR, script_args, set_fcurve  # noqa: E402
+from _bpy_common import CONSTANT, script_args, set_fcurve  # noqa: E402
 
 import bpy  # noqa: E402
 import numpy as np  # noqa: E402
@@ -21,7 +20,7 @@ IR_STRENGTH = 40.0
 
 
 def main():
-    plan_path, out_path = script_args()[:2]
+    plan_path, out_path, bake_id = script_args()[:3]
     plan = json.load(open(plan_path))
     sc = bpy.context.scene
     frames = plan["frames"]
@@ -47,6 +46,8 @@ def main():
 
     leaves = sorted((o for o in bpy.data.objects if o.name.startswith("Leaf.")), key=lambda o: o["leaf_id"])
     leaves = [o for o in leaves if o["leaf_id"] < plan["leaves"]]
+    if len(leaves) != plan["leaves"]:
+        raise SystemExit(f"asset has {len(leaves)} leaves, the plan needs {plan['leaves']}: rebuild the asset")
     ftau = np.array(plan["frame_tau"])
     f_arr = np.array(frames, dtype=float)
     ir_on = np.zeros_like(u)
@@ -91,6 +92,7 @@ def main():
     set_fcurve(cam.data, "lens", cf_frames, np.array([c["lens"] for c in plan["camera"]]))
 
     sc["shot"] = plan["shot"]
+    sc["bake_id"] = bake_id
     sc["leaves_baked"] = len(leaves)
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(out_path), relative_remap=False)

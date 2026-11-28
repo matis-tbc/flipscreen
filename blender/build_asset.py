@@ -19,11 +19,12 @@ from _bpy_common import REPO, script_args  # noqa: E402
 
 import bmesh  # noqa: E402
 import bpy  # noqa: E402
-from mathutils import Matrix, Vector  # noqa: E402
+from mathutils import Vector  # noqa: E402
 
 from kinematics.device import SPEC  # noqa: E402
 
 LEAF_NX, LEAF_NZ = 8, 24
+STROBE_SPREAD_DEG = 40.0
 
 
 def parse():
@@ -226,7 +227,7 @@ def build_fixtures(col, steel, dark, black):
         for k, seg in enumerate(fx.segments):
             obs[fx.name] = seg_box(f"FX.{fx.name}.{k}", seg, fx.half_thickness, fx.x_extent, col, m)
     # proscenium side posts
-    cx, cy, cz = SPEC.screen_center()
+    cz = SPEC.screen_center()[2]
     h = SPEC.leaf_height_m / 2 + 0.35
     for sx in (-1, 1):
         box(f"FX.proscenium_side.{sx:+d}", (0.35, 0.06, 2 * h), (sx * (SPEC.leaf_width_m / 2 + 0.175), SPEC.proscenium_y_m, cz),
@@ -258,22 +259,28 @@ def build_fixtures(col, steel, dark, black):
 def build_strobe(col):
     """Xenon bars at the aperture: two vertical area lights flanking the screen,
     STROBE light group. Strength 1 = the calibrated synced flash (set in M0/M4)."""
-    cx, cy, cz = SPEC.screen_center()
+    _, cy, cz = SPEC.screen_center()
     bar_m = mat("XenonBar", (0.9, 0.9, 1.0), emission=(0.85, 0.9, 1.0), strength=0.0)
     for sx in (-1, 1):
         ld = bpy.data.lights.new(f"Strobe.{sx:+d}", "AREA")
         ld.shape = "RECTANGLE"
         ld.size, ld.size_y = 0.06, SPEC.leaf_height_m
-        ld.energy = 900.0
+        ld.energy = 120.0  # rough until the M0/M4 calibration (one synced flash = correct screen exposure)
         ld.color = (0.85, 0.9, 1.0)
         ob = bpy.data.objects.new(f"Strobe.{sx:+d}", ld)
         pos = Vector((sx * (SPEC.leaf_width_m / 2 + 0.25), cy - 0.9, cz))
         ob.location = pos
         d = Vector((sx * 0.4, cy, cz)) - pos
         ob.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
+        ld.spread = math.radians(STROBE_SPREAD_DEG)  # keep the flash on the screen, not the hall
         ob.lightgroup = "STROBE"
         col.objects.link(ob)
-        bar = box(f"StrobeBar.{sx:+d}", (0.05, 0.05, SPEC.leaf_height_m), pos, col, bar_m)
+        # the xenon tube's housing sits behind the emitting face, never around it
+        back = pos - d.normalized() * 0.06
+        # sized in the light's frame: X across the tube, Y along it (the light's
+        # size_y), Z along the beam, where it stays thin
+        bar = box(f"StrobeBar.{sx:+d}", (0.05, SPEC.leaf_height_m, 0.05), back, col, bar_m,
+                  rot=ob.rotation_euler.copy())
         bar.lightgroup = "STROBE"
 
 

@@ -81,7 +81,7 @@ def test_comp_frame_simple_reads_only_the_sidecar(cam, tmp_path):
     sc = cam.sidecar(400)
     imgs, _ = _render_frame(sc, tmp_path)
     out = comp.comp_frame(sc, tmp_path)
-    w = comp.row_weights(sc["strobes"][0]["runs"], H)
+    w = CameraTiming.expand_runs(sc["strobes"][0]["runs"], H)
     assert (w == 1).all()
     assert np.allclose(out, imgs["Combined_WORK"] + imgs["Combined_STROBE"], atol=1e-3)
 
@@ -95,9 +95,9 @@ def test_comp_frame_composite_pads_and_masks(cam, tmp_path):
     ref = imgs["Combined_WORK"].copy()
     for s in sc["strobes"]:
         full = comp.pad_crop(inst[s["source"]], s["border"], W, H)
-        ref += comp.row_weights(s["runs"], H)[:, None, None] * full
+        ref += CameraTiming.expand_runs(s["runs"], H)[:, None, None] * full
     assert np.allclose(out, ref, atol=2e-3)
-    lit = sum((comp.row_weights(s["runs"], H) for s in sc["strobes"]), np.zeros(H))
+    lit = sum((CameraTiming.expand_runs(s["runs"], H) for s in sc["strobes"]), np.zeros(H))
     dark_rows = lit == 0
     assert dark_rows.any(), "drift frame should leave some rows unlit"
     assert np.allclose(out[dark_rows], imgs["Combined_WORK"][dark_rows], atol=1e-3)
@@ -137,9 +137,85 @@ def test_cli_linear_path_refuses_and_reports(cam, tmp_path):
     for f in (400, 401):
         (meta / f"{f:04d}.json").write_text(dump_sidecar(cam.sidecar(f)))
     _render_frame(cam.sidecar(400), exr)
+    _bind(cam.sidecar(400), exr, dump_sidecar(cam.sidecar(400)))
     args = ["--shot", "s02", "--frames", "400:402", "--meta", str(tmp_path / "meta"),
-            "--exr", str(tmp_path / "exr"), "--out", str(tmp_path / "png"), "--linear", "--no-denoise"]
+            "--exr", str(tmp_path / "exr"), "--out", str(tmp_path / "png"), "--linear", "--no-denoise",
+            "--bake", str(_bake_record(tmp_path))]
     with pytest.raises(SystemExit, match="401"):
         comp.main(args)
     assert (tmp_path / "png" / "s02" / "0400.exr").exists()
     assert not (tmp_path / "png" / "s02" / "0401.exr").exists()
+
+
+# ---- review fixes (2026-11-27): stale renders, resolution, stale outputs ------
+
+def _bind(sc, exr_dir: Path, sidecar_text: str, bake="b", samples=0):
+    import render_queue as rq
+    stamp = {"sidecar": rq.sha256_text(sidecar_text), "bake": bake, "samples": samples}
+    for p, _, _ in rq.expected_outputs(sc, exr_dir):
+        rq.write_manifest(p, stamp)
+
+
+def _bake_record(tmp_path, shot="s02", bake="b"):
+    import json as _json
+    rec = tmp_path / f"{shot}.bake.json"
+    rec.write_text(_json.dumps({"bake_id": bake, "shot": shot, "frames": [0, 2250]}))
+    return rec
+
+
+def _cli(tmp_path, frames="400:401"):
+    return ["--shot", "s02", "--frames", frames, "--meta", str(tmp_path / "meta"),
+            "--exr", str(tmp_path / "exr"), "--out", str(tmp_path / "png"), "--linear", "--no-denoise",
+            "--bake", str(_bake_record(tmp_path))]
+
+
+def test_comp_refuses_renders_from_an_older_sidecar(cam, tmp_path):
+    meta, exr = tmp_path / "meta" / "s02", tmp_path / "exr" / "s02"
+    meta.mkdir(parents=True); exr.mkdir(parents=True)
+    old = dump_sidecar(cam.sidecar(400))
+    _render_frame(cam.sidecar(400), exr)
+    _bind(cam.sidecar(400), exr, old)
+    (meta / "0400.json").write_text(old)
+    comp.main(_cli(tmp_path))  # bound renders: accepted
+    (meta / "0400.json").write_text(old + "\n")  # sidecar changed after rendering
+    with pytest.raises(SystemExit, match="400"):
+        comp.main(_cli(tmp_path))
+    # a refused frame never leaves its old output behind for the edit to pick up
+    assert not (tmp_path / "png" / "s02" / "0400.exr").exists()
+
+
+def test_comp_refuses_resolution_mismatch(cam, tmp_path, film_cfg, curve):
+    big = CameraTiming(dict(film_cfg, resolution=[W * 2, H * 2]), curve).sidecar(400)
+    exr = tmp_path / "exr"
+    exr.mkdir()
+    _render_frame(cam.sidecar(400), exr)  # rendered at W x H
+    with pytest.raises(comp.CompError):
+        comp.comp_frame(big, exr)
+
+
+def test_comp_refuses_other_bakes_samples_and_mixed_stamps(cam, tmp_path):
+    import json as _json
+    import render_queue as rq
+    meta, exr = tmp_path / "meta" / "s03", tmp_path / "exr" / "s03"
+    meta.mkdir(parents=True); exr.mkdir(parents=True)
+    f = 700
+    text = dump_sidecar(cam.sidecar(f))
+    (meta / f"{f:04d}.json").write_text(text)
+    _render_frame(cam.sidecar(f), exr)
+    bake = tmp_path / "s03.bake.json"
+    bake.write_text(_json.dumps({"bake_id": "B1", "shot": "s03", "frames": [700, 701]}))
+    args = ["--shot", "s03", "--frames", "700:701", "--meta", str(tmp_path / "meta"), "--exr", str(tmp_path / "exr"),
+            "--out", str(tmp_path / "png"), "--bake", str(bake), "--linear", "--no-denoise"]
+    _bind(cam.sidecar(f), exr, text, bake="B1")
+    comp.main(args)  # matching bake and samples: accepted
+    _bind(cam.sidecar(f), exr, text, bake="B0")  # rendered from an older bake
+    with pytest.raises(SystemExit, match="700"):
+        comp.main(args)
+    _bind(cam.sidecar(f), exr, text, bake="B1", samples=64)  # a preview render
+    with pytest.raises(SystemExit, match="700"):
+        comp.main(args)
+    _bind(cam.sidecar(f), exr, text, bake="B1")
+    outs = rq.expected_outputs(cam.sidecar(f), exr)
+    rq.write_manifest(outs[-1][0], {"sidecar": rq.sha256_text(text), "bake": "B0", "samples": 0})  # mixed
+    with pytest.raises(SystemExit, match="700"):
+        comp.main(args)

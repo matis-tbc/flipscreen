@@ -169,10 +169,3 @@ class TimeCurve:
             if b - a < 1e-10:
                 break
         return 0.5 * (a + b)
-
-    def constant_segment_containing(self, f0, f1):
-        """The constant segment covering film interval [f0, f1], else None."""
-        s = self.segment_at(f0)
-        if s.is_constant and f1 <= s.f1:
-            return s
-        return None

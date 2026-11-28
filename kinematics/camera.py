@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -29,7 +30,8 @@ import numpy as np
 from .device import SPEC, DeviceSpec
 from .timing import TimeCurve
 
-SIDECAR_SCHEMA = 2
+SIDECAR_SCHEMA = 3
+STROBE_SOURCE = re.compile(r"^strobe_\d\d$")
 STATIC_SPAN_MS = 0.1  # a simple non-synced frame must be this close to an instant
 BORDER_MARGIN = 0.10
 SENSOR_WIDTH_MM = 36.0
@@ -248,12 +250,24 @@ class CameraTiming:
         return abs(dp - round(dp)) < 1e-6
 
     def flash_film_time(self, f: int, t: float) -> float:
-        """Film time within frame f's shutter at which the rig shows device time t."""
+        """Film time within frame f's shutter at which the rig shows device time t.
+
+        Solves tau(f, u) = t with the camera phase evaluated at u (the same phase
+        the row masks use), so an animated phase cannot shift the instant. A flash
+        outside the shutter is an error, never clamped."""
         a = self.shutter_deg(f) / 360.0
-        target = t - self.phase_ms(f) / 1000.0
-        lo_t, hi_t = self.curve.device_time(float(f)), self.curve.device_time(float(f) + a)
-        target = min(max(target, lo_t), hi_t)
-        return self.curve.film_time(target, lo=float(f), hi=float(f) + a)
+        g = lambda u: self.curve.device_time(u) + self.phase_ms(f, u) / 1000.0  # noqa: E731
+        lo, hi = float(f), float(f) + a
+        glo, ghi = g(lo), g(hi)
+        if not (glo - 1e-9 <= t <= ghi + 1e-9):
+            raise ValueError(f"frame {f}: device time {t} outside its shutter [{glo}, {ghi}]")
+        for _ in range(80):
+            m = 0.5 * (lo + hi)
+            if g(m) < t:
+                lo = m
+            else:
+                hi = m
+        return 0.5 * (lo + hi)
 
     def simple_is_valid(self, f: int) -> tuple:
         """A simple frame is one render: synced (every row holds the flash at its
@@ -354,7 +368,6 @@ class CameraTiming:
     def sidecar(self, f: int) -> dict:
         sh = self.shot_for(f)
         method = sh.method_at(f)
-        a = self.shutter_deg(f) / 360.0
         dt = self.curve.device_time(f)
         lo, hi = self.frame_window(f)
         strobes = []
@@ -369,6 +382,14 @@ class CameraTiming:
             strobes.append(entry)
         if method == "composite":
             strobes = [s for s in strobes if s["border"] is not None]
+        # Synced single-render frames are rendered as one instant at the flash
+        # (motion blur off): a synced camera sees a frozen machine. Stated
+        # idealization (design doc R2-11), chosen in review D2.
+        instant = None
+        if method == "simple" and self.is_synced(f) and len(strobes) == 1:
+            instant = self.flash_film_time(f, strobes[0]["t"])
+        # A shutter holding a whole snap needs 17 motion samples (steps 4), else 9.
+        steps = 4 if (hi - lo) * 1000.0 >= self.spec.snap_ms else 3
         return {
             "schema": SIDECAR_SCHEMA,
             "shot": sh.id,
@@ -382,6 +403,8 @@ class CameraTiming:
             "shutter_deg": self.shutter_deg(f),
             "rolling": self.rolling(f),
             "exposure_device": [lo, hi],
+            "instant_film_time": instant,
+            "motion_steps": steps,
             "strobes": strobes,
         }
 
@@ -415,11 +438,30 @@ def load_sidecar(text: str, frame: int | None = None) -> dict:
         raise SidecarError(f"sidecar is for frame {sc['frame']}, not {frame}")
     if sc["method"] not in ("simple", "composite"):
         raise SidecarError(f"bad method {sc['method']!r}")
-    H = sc["resolution"][1]
+    res = sc["resolution"]
+    if not (isinstance(res, list) and len(res) == 2 and all(isinstance(x, int) and x > 0 for x in res)):
+        raise SidecarError(f"bad resolution {res!r}")
+    H = res[1]
+    if not isinstance(sc["strobes"], list):
+        raise SidecarError("strobes is not a list")
     for s in sc["strobes"]:
-        for r0, r1, w in s["runs"]:
-            if not (0 <= r0 < r1 <= H) or not (0 < w <= 1):
-                raise SidecarError(f"bad strobe run {[r0, r1, w]}")
-        if sc["method"] == "composite" and s["source"] == "inline":
-            raise SidecarError("composite frame with an inline strobe")
+        try:
+            for r0, r1, w in s["runs"]:
+                if not (0 <= r0 < r1 <= H) or not (0 < w <= 1):
+                    raise SidecarError(f"bad strobe run {[r0, r1, w]}")
+            src = s["source"]
+            if sc["method"] == "composite":
+                if not STROBE_SOURCE.match(str(src)):
+                    raise SidecarError(f"bad strobe source {src!r}")
+                b = s["border"]
+                if not (len(b) == 4 and all(0.0 <= x <= 1.0 for x in b) and b[0] < b[1] and b[2] < b[3]):
+                    raise SidecarError(f"bad strobe border {b!r}")
+                float(s["film_time"])
+            elif src != "inline":
+                raise SidecarError(f"simple frame with strobe source {src!r}")
+        except (KeyError, TypeError, ValueError) as e:
+            raise SidecarError(f"malformed strobe entry: {e}") from e
+    inst = sc.get("instant_film_time")
+    if inst is not None and not (sc["frame"] <= inst <= sc["frame"] + 1):
+        raise SidecarError(f"instant {inst} outside frame {sc['frame']}")
     return sc

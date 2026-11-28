@@ -41,7 +41,7 @@ def test_synced_constant_speed_frames_hold_one_flash_per_row(cam, curve):
               if cam.is_synced(f) and float(curve.time_scale(f)) == 1.0
               and cam.shutter_deg(f) == 180.0 and cam.rolling(f) == 0.65]
     assert set(range(0, 540)) <= set(frames)
-    assert set(range(1833, 2250)) <= set(frames)
+    assert set(range(1834, 2250)) <= set(frames)
     for f in frames:
         lo, hi = cam.row_windows(f, H)
         k = np.round(lo * 30)
@@ -67,13 +67,13 @@ def test_phi_sync_is_constant_within_constant_segments(cam):
 
 def test_relock_lands_after_ramp(cam):
     # shot 6 ramp leaves an arbitrary period phase; phi_sync re-aligns it
-    assert cam.is_synced(1833) and cam.is_synced(2249)
+    assert cam.is_synced(1834) and cam.is_synced(2249)
     assert not cam.is_synced(1700)
 
 
 def test_flash_masks_match_brute_force(cam):
     composite = _frames(cam, lambda f: cam.method(f) == "composite")
-    assert len(composite) == 240 + 45 + 393
+    assert len(composite) == 240 + 45 + 394
     for f in composite[::7] + [composite[-1]]:
         lo, hi = cam.row_windows(f, H)
         fl = cam.flashes(f, H)
@@ -90,8 +90,8 @@ def test_flash_masks_match_brute_force(cam):
 
 
 def test_360_frames_have_exactly_one_flash_per_row(cam):
-    frames = [f for f in range(1680, 1830) if cam.shutter_deg(f) == 360.0]
-    assert len(frames) == 150
+    frames = [f for f in range(1680, 1831) if cam.shutter_deg(f) == 360.0]
+    assert len(frames) == 151  # through 61 s (frame 1830): no frame of the 360 deg run goes dark
     for f in frames:
         total = sum(x["weights"] for x in cam.flashes(f, H))
         assert (total == 1).all(), f"frame {f}"
@@ -184,3 +184,84 @@ def test_sidecar_rejects_bad_input(cam):
     sc["strobes"][0]["runs"] = [[0, 5000, 1.0]]
     with pytest.raises(SidecarError):
         load_sidecar(json.dumps(sc))
+
+
+# ---- review fixes (2026-11-27) -------------------------------------------------
+
+def test_strobe_instants_land_exactly_on_their_flash(cam):
+    """Each instant's film time shows the rig at exactly the flash device time,
+    with the camera phase evaluated where it is, not at frame start."""
+    frames = [f for f in range(cam.n_frames) if cam.method(f) == "composite"][::5] + [1831, 1832]
+    for f in frames:
+        for s in cam.sidecar(f)["strobes"]:
+            assert f <= s["film_time"] <= f + 1
+            assert abs(float(cam.tau(f, s["film_time"])) - s["t"]) < 1e-7, (f, s["k"])
+
+
+def test_flash_film_time_refuses_flashes_outside_the_shutter(cam):
+    lo, hi = cam.frame_window(600)
+    with pytest.raises(ValueError):
+        cam.flash_film_time(600, hi + 0.01)
+
+
+def test_synced_simple_frames_render_as_a_single_instant(cam):
+    for f in list(range(0, 540, 7)) + list(range(1834, 2250, 7)):
+        sc = cam.sidecar(f)
+        u = sc["instant_film_time"]
+        assert u is not None and f <= u <= f + 1
+        assert abs(float(cam.tau(f, u)) - sc["strobes"][0]["t"]) < 1e-7
+    # slow-mo simple frames keep the motion-blur path
+    assert cam.sidecar(1000)["instant_film_time"] is None
+
+
+def test_motion_steps_follow_the_shutter(cam):
+    # a 360 deg full-speed frame holds a whole 18 ms snap: 17 samples (steps 4)
+    assert cam.sidecar(1700)["motion_steps"] == 4
+    assert cam.sidecar(600)["motion_steps"] == 3
+    assert cam.sidecar(1000)["motion_steps"] == 3
+
+
+def test_shot4_opens_on_a_lit_screen(cam):
+    """The hard cut into shot 4 must not open on black frames."""
+    for f in range(780, 785):
+        lit = sum((x["weights"] for x in cam.flashes(f, H)), np.zeros(H)) > 0
+        assert lit.mean() > 0.9, f
+
+
+def test_sidecar_guards(cam):
+    good = json.loads(dump_sidecar(cam.sidecar(600)))
+    for mutate in (lambda s: s.update(schema=1),
+                   lambda s: s.update(method="x"),
+                   lambda s: s["strobes"][0].update(source="inline"),
+                   lambda s: s["strobes"][0].update(source="../../x"),
+                   lambda s: s["strobes"][0].update(border=[0.5, 0.2, 0, 1]),
+                   lambda s: s["strobes"][0]["runs"][0].__setitem__(2, 0.0),
+                   lambda s: s["strobes"][0]["runs"][0].__setitem__(2, 1.5),
+                   lambda s: s.update(resolution=[0, 1080])):
+        bad = json.loads(json.dumps(good))
+        mutate(bad)
+        with pytest.raises(SidecarError):
+            load_sidecar(json.dumps(bad))
+
+
+def test_camera_config_guards(film_cfg, curve):
+    import copy
+    cfg = copy.deepcopy(film_cfg)
+    cfg["shots"][1]["frames"] = [250, 540]
+    with pytest.raises(ValueError):
+        CameraTiming(cfg, curve)
+    cfg = copy.deepcopy(film_cfg)
+    cfg["shots"][0]["phase"] = [[0, "nonsense"]]
+    with pytest.raises(ValueError):
+        CameraTiming(cfg, curve)
+    cfg = copy.deepcopy(film_cfg)
+    cfg["shots"][3]["method"] = {"composite": [780, 800], "simple": [825, 1140]}
+    with pytest.raises(ValueError):
+        CameraTiming(cfg, curve).method(810)
+
+
+def test_relock_never_blacks_out_the_screen(cam):
+    """Every frame from the 360 deg run through the re-lock shows the screen."""
+    for f in range(1820, 1840):
+        lit = sum((x["weights"] for x in cam.flashes(f, H)), np.zeros(H)) > 0
+        assert lit.mean() > 0.5, f

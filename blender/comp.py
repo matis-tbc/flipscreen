@@ -24,12 +24,14 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-if str(REPO) not in sys.path:
-    sys.path.insert(0, str(REPO))
+for _p in (str(REPO), str(REPO / "blender")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import numpy as np  # noqa: E402
 
 from kinematics.camera import CameraTiming, SidecarError, load_sidecar  # noqa: E402
+from render_queue import replace_retry  # noqa: E402
 
 try:
     import bpy  # noqa: F401
@@ -60,8 +62,6 @@ def read_layers(path: Path) -> dict:
                         out.setdefault(base, {})[c] = a
                     else:
                         out[k] = a
-    except CompError:
-        raise
     except Exception as e:
         raise CompError(f"unreadable render {path}: {e}") from e
     for k, v in list(out.items()):
@@ -75,10 +75,6 @@ def layer(layers: dict, name: str) -> np.ndarray:
     if key not in layers:
         raise CompError(f"render lacks layer {key}")
     return layers[key][..., :3]
-
-
-def row_weights(runs, H: int) -> np.ndarray:
-    return CameraTiming.expand_runs(runs, H)
 
 
 def pad_crop(img: np.ndarray, border, W: int, H: int) -> np.ndarray:
@@ -107,29 +103,48 @@ def composite(work: np.ndarray, terms) -> np.ndarray:
     return out
 
 
-def frame_inputs(sc: dict, exr_dir: Path) -> dict:
+def check_bound(path: Path, stamp: dict):
+    """Refuse a render not made from exactly this sidecar, bake and sample count.
+    Every file of a frame must carry the same stamp, so a frame never mixes bakes."""
+    from render_queue import read_manifest
+    m = read_manifest(path)
+    if m != stamp:
+        why = "no manifest" if not m else ", ".join(k for k in stamp if m.get(k) != stamp[k]) + " differ"
+        raise CompError(f"stale render {path.name} ({why}); re-render it with render_queue.py")
+
+
+def frame_inputs(sc: dict, exr_dir: Path, stamp: dict | None = None) -> dict:
     """Load what one frame needs: work + strobe terms with aux passes."""
     f = sc["frame"]
     W, H = sc["resolution"]
-    main = read_layers(exr_dir / f"{f:04d}.exr")
+    main_path = exr_dir / f"{f:04d}.exr"
+    if stamp is not None:
+        check_bound(main_path, stamp)
+    main = read_layers(main_path)
+    first = layer(main, "Combined" if sc["engine"] == "EEVEE" else "Combined_WORK")
+    if first.shape[:2] != (H, W):
+        raise CompError(f"render is {first.shape[1]}x{first.shape[0]}, sidecar says {W}x{H}")
     if sc["engine"] == "EEVEE":
-        return {"eevee": layer(main, "Combined"), "W": W, "H": H}
+        return {"eevee": first, "W": W, "H": H}
     aux = (layer(main, "Denoising Albedo"), layer(main, "Denoising Normal"))
     terms = []
     for s in sc["strobes"]:
-        w = row_weights(s["runs"], H)
+        w = CameraTiming.expand_runs(s["runs"], H)
         if s["source"] == "inline":
             terms.append({"w": w, "img": layer(main, "Combined_STROBE"), "aux": aux})
         else:
-            inst = read_layers(exr_dir / f"{f:04d}.{s['source']}.exr")
+            inst_path = exr_dir / f"{f:04d}.{s['source']}.exr"
+            if stamp is not None:
+                check_bound(inst_path, stamp)
+            inst = read_layers(inst_path)
             pads = [pad_crop(layer(inst, n), s["border"], W, H)
                     for n in ("Combined_STROBE", "Denoising Albedo", "Denoising Normal")]
             terms.append({"w": w, "img": pads[0], "aux": (pads[1], pads[2])})
     return {"work": layer(main, "Combined_WORK"), "aux": aux, "terms": terms, "W": W, "H": H}
 
 
-def comp_frame(sc: dict, exr_dir: Path, denoise=None) -> np.ndarray:
-    inp = frame_inputs(sc, exr_dir)
+def comp_frame(sc: dict, exr_dir: Path, denoise=None, stamp: dict | None = None) -> np.ndarray:
+    inp = frame_inputs(sc, exr_dir, stamp)
     if "eevee" in inp:
         return inp["eevee"]
     dn = denoise or (lambda img, albedo, normal: img)
@@ -147,8 +162,10 @@ def load_checked_sidecar(meta_dir: Path, f: int) -> dict:
 
 def write_linear_exr(path: Path, rgb: np.ndarray):
     import OpenEXR
+    tmp = path.with_name(path.name + ".tmp")
     OpenEXR.File({"compression": OpenEXR.ZIP_COMPRESSION, "type": OpenEXR.scanlineimage},
-                 {"RGB": rgb.astype(np.float32)}).write(str(path))
+                 {"RGB": rgb.astype(np.float32)}).write(str(tmp))
+    replace_retry(tmp, path)
 
 
 # ---- Blender: denoise + look --------------------------------------------------
@@ -216,7 +233,9 @@ class BlenderComp:
         st.file_format = "PNG"
         st.color_depth = "8"
         st.color_mode = "RGB"
-        im.save_render(str(path), scene=self.sc)
+        tmp = path.with_name(path.name + ".tmp.png")
+        im.save_render(str(tmp), scene=self.sc)
+        replace_retry(tmp, path)
 
 
 def read_layers_single(path: Path) -> np.ndarray:
@@ -236,6 +255,8 @@ def parse(argv):
     ap.add_argument("--meta", default=str(REPO / "renders" / "meta"))
     ap.add_argument("--exr", default=str(REPO / "renders" / "exr"))
     ap.add_argument("--out", default=str(REPO / "renders" / "png"))
+    ap.add_argument("--bake", default="", help="bake record (default shots/<shot>.bake.json)")
+    ap.add_argument("--samples", type=int, default=0, help="the sample count the final renders used")
     ap.add_argument("--no-denoise", action="store_true")
     ap.add_argument("--linear", action="store_true", help="write linear EXR instead of PNG (no Blender needed)")
     return ap.parse_args(argv)
@@ -257,16 +278,21 @@ def main(argv=None):
         raise SystemExit("PNG output needs Blender; use --linear outside it")
     bc = None
     refused = []
+    from render_queue import load_bake, load_frame, stamp_for
+    bake = load_bake(Path(a.bake) if a.bake else REPO / "shots" / f"{a.shot}.blend")
     for f in frames:
         try:
-            sc = load_checked_sidecar(meta, f)
+            sc, text = load_frame(meta, f)
+            stamp = stamp_for(text, bake["bake_id"], a.samples)
             if bc is None and IN_BLENDER and (not a.linear or not a.no_denoise):
                 bc = BlenderComp(*sc["resolution"])
             dn = None if (a.no_denoise or bc is None) else bc.denoise
-            rgb = comp_frame(sc, exr_dir, denoise=dn)
+            rgb = comp_frame(sc, exr_dir, denoise=dn, stamp=stamp)
         except (SidecarError, CompError) as e:
             print(f"COMP_REFUSED {f}: {e}", flush=True)
             refused.append(f)
+            for old in (out / f"{f:04d}.png", out / f"{f:04d}.exr"):
+                old.unlink(missing_ok=True)  # never leave a stale frame for the edit
             continue
         if a.linear:
             write_linear_exr(out / f"{f:04d}.exr", rgb)
