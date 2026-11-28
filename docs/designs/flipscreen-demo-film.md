@@ -1039,3 +1039,21 @@ REALITY: pr-count pass no .gstack/ship-policy.json, default one PR per wave; rev
 - **VERDICT:** No review is CLEAR yet. Eng Review is ISSUES OPEN because its 18 findings became accepted changes and tasks T1-T8, not open questions. eng review required
 
 NO UNRESOLVED DECISIONS
+
+## Implementation notes (build, 2026-11-27)
+
+Where the build departs from the text above, and why. Each is covered by tests.
+
+- **Re-cock rails** span 76 deg (rails 45 and 135) and 120 deg (rail 270), about 0.84 s of contact, not about 0.5 s: a faster lean reversal makes neighbor leaves cross (`test_neighbors_never_cross`).
+- **Print gate jet array** sits beyond the snap arc on its bisector, angled, not parallel 300 mm off the held face: anything in front of the held face is inside the 90 deg sweep. Decision for M3 in TODOS.md.
+- **Proscenium** is at y = -2.15 m with a bezel lip over the screen's bottom edge and a skirt below it: re-cocking leaf tips reach 2.0 m, and the just-snapped leaves read as a shelf under the screen without the lip.
+- **Shot 3** starts synced at d = 0.65 and eases to d = 0.3: starting at d = 0.3 lights only the middle 43% of rows even on sync. **Shot 6, 56 to 61 s** uses d = 1.0 so each 360 deg row window holds exactly one flash. The 360 deg run lasts through frame 1830; the re-lock closes the shutter over frames 1831 to 1834 (composite). The camera phase reaches its synced value during the speed-up, where a 360 deg shutter hides it: moving the phase inside a 360 deg exposure shrinks it below one strobe period and blacks out that frame.
+- **Lightning beat and the shot 5 print cycle** are placed by a solved constant camera phase (`align:F:offset` in shots.yaml), not by tuning the ramp ease, so the time_scale curve keeps round numbers. Shot 4 opens synced and eases into that phase by the end of its ramp, so the hard cut does not open on black frames.
+- **Synced single-render frames** (shots 1, 2, 7, shot 6 from frame 1834) render as one instant at the flash with motion blur off: the stated idealization from R2-11 (review D2). A motion-blurred render with the strobe on would smear the pinned leaf about 11 mm.
+- **Strobe instants** are found by solving tau(f, u) = flash time with the camera phase evaluated at u, and the bake adds an exact key at every instant; bake keys are at most 2.1 ms of device time apart. Instants render inside their border at full frame size, so comp needs no crop placement.
+- **Motion steps** are 4 (17 samples) on frames whose shutter holds a whole 18 ms snap, else 3 (9 samples); Blender's tooltip confirms 2^(steps-1) steps.
+- **Resume safety:** every output EXR has a manifest (sidecar sha256, bake id, samples). The queue re-renders anything missing, truncated or stale, refuses frames outside a shot's baked range, locks per shot and retries a failed chunk twice; comp refuses renders made from another sidecar. Sidecars and the bake record are written only after a successful bake.
+- **Light groups** are toggled by switching LIGHT objects and the world only; meshes never disappear from a render.
+- **Shot files** copy the asset rather than link it; rebuilding regenerates them.
+- **What makes a render current** (re-review cycle 2): its manifest must match the sidecar text, the bake id and the sample count. The bake id hashes the plan, the asset, the kinematics and bake code, the content clip and the Blender version (5.3.x is enforced). Comp checks the same stamp on every file of a frame, so a frame never mixes bakes or sample counts.
+- **Unattended nights:** OS file lock per shot (dies with its process), a no-output watchdog, two retries per chunk then continue, keep-awake on macOS and Windows, per-process .part names, workers stop when their queue dies, rename retries for Windows file locks.
