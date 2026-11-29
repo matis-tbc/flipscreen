@@ -344,7 +344,7 @@ def stage_report(args, res):
               f"**Projected total {p:.1f} h: {verdict} the {BUDGET_H:.0f} h budget** "
               f"((1335 x {simple_rate:.1f} s + 675 x {comp_med:.1f} s) x 1.5; simple rate = {rate_src}).", ""]
         if p_strict is not None:
-            L += [f"Stricter reading (s06 full-speed frames counted at their full composite cost, not main pass only): "
+            L += [f"Alternative: 10-frame median with the s06 full-speed frames at their full composite cost: "
                   f"{p_strict:.1f} h.", ""]
         L += [f"GPU memory peak {max(peaks) if peaks else '?'} MiB of the card's total "
               f"(whole-GPU nvidia-smi; idle baseline {min(base) if base else '?'} MiB). Gate: under 5 GB = 5120 MiB.", ""]
@@ -367,6 +367,12 @@ def stage_report(args, res):
     if sus:
         L += ["## Sustained run", "", f"{sus['minutes']} min, {sus['frames']} frames; last 15 min: {sus['last15_frames']} frames, "
               f"{sus['last15_secs_per_frame']} s/frame. GPU peak {sus['gpu_peak_mib']} MiB.", ""]
+        fs = sus.get("frame_secs") or []
+        if len(fs) >= 10:
+            L += [f"Per-frame time went from {statistics.median(fs[:5]):.1f} s (first 5) to {statistics.median(fs[-5:]):.1f} s "
+                  f"(last 5). The run walks s04 forward from frame {SUSTAINED[1]}, and the cold s04 frames 1000-1004 "
+                  "already took about 43 s, so the rise is at least partly heavier content, not only throttling; "
+                  "GPU clocks and temperature were not logged. The sustained rate covers s04 frames only.", ""]
     else:
         L += ["## Sustained run", "", "Not run (needs approval: ties up the PC for 45 min). The projection uses the 10-frame median.", ""]
     L += ["## EXR size (DWAA, half float)", "",
