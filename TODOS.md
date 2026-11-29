@@ -19,12 +19,13 @@
 - **Depends on / blocked by:** M4 look dev.
 
 ### M0 measurements that decide open review items (review 2026-11-27, D4)
-- **EXR compression:** intermediates use lossy DWAA, including passes that feed the denoiser (Denoising Normal.Y is DCT-quantized while X/Z are not). Compare DWAA vs ZIP/PIZ on M0 frames: MB/frame against the disk table, and block artifacts in dark WORK passes after denoise.
-- **Unused Combined pass:** Cycles main and STROBE-instant EXRs store `Combined`, which comp never reads (EEVEE only). Dropping it saves about 4 of 18 half channels per frame; decide with the measured MB/frame.
+- **EXR compression (measured 2026-11-28, PC):** Blender wrote 29 to 49 MB per main EXR (s04 1000: 48.6 MB), about 100 GB for the film, because `denoising_store_passes` also writes Roughness, Depth and Specular Albedo (float32, barely compressible) and float32 normals. Codec barely matters: DWAB 45 = DWAA 45 within 1%, DWAB 200 saves 17% at 4 to 8x the error, PIZ/ZIP lossless are 2x DWAA. **Done:** `render_queue.finalize` now trims every EXR to the layers the queue and comp need, half float, DWAA: s04 1000 48.6 -> 16.9 MB, s03 740 main + strobe 66.7 -> 11.4 MB; film about 25 GB. Comp of s03 740 trimmed vs untrimmed: PSNR 61 dB, SSIM 0.9993. Still open: a 100% look for DCT block artifacts in dark WORK passes after denoise (Normal.Y and albedo are still DWAA).
+- **Unused Combined pass:** Cycles main and STROBE-instant EXRs store `Combined`, which comp never reads (EEVEE only). Measured: about 4 MB per heavy main frame (16.9 -> 12.9 MB on s04 1000). Kept for now as the review beauty; dropping it needs MAIN_LAYERS_CYCLES and STROBE_LAYERS changed.
 - **Denoise cache sanity:** comp reuses the same image datablocks for every pass it denoises. Add a mean-energy check per pass (denoised vs input) if M0 shows any mismatch.
-- **STROBE crop diff:** run the M0(c) full-frame vs border diff on an s04 or s06 frame. Every s03 flash border is full frame, so a shot 3 diff proves nothing.
+- **STROBE crop diff (measured 2026-11-28, s06 1750):** inside the border, crop = full (mean abs diff 1.2e-5 vs level 0.55). But 0.85% of the full render's STROBE light falls outside the border (max pixel 0.25). Decide: widen the margin, render s06 STROBE instants full frame (about 30 s each on the PC), or accept.
 - **Strobe calibration:** strobe area lights are 120 W at a 40 deg spread as a rough start; calibrate so one synced flash gives the correct screen exposure.
-- **Metal on the Mac:** a Metal render sat idle for 9+ minutes in a Claude session while CPU renders worked. Run one GPU render by hand to see whether it is a one-time kernel compile or a real hang; if it hangs, render on the Windows PC.
+- **Metal on the Mac:** moot for finals since 2026-11-28: the Windows PC (RTX 3060 Laptop, OptiX) is the render machine. Still worth knowing if the Mac is used for previews.
+- **Relative output paths (fixed 2026-11-28):** `render_queue.py --out renders\...` made Blender write the .part under the drive root (C:\renders\...) while the queue checked the repo path, so every frame failed as incomplete. render_queue.main now resolves --out/--meta/--blend/--logs to absolute (test_relative_paths_reach_the_worker_absolute).
 
 ### Decisions for M3 (owner)
 - **Print gate jet array:** a face-wide array 300 mm off the held leaf would sit inside the snap sweep, so the gray rig places it beyond the snap arc, angled (0.4 to 1.35 m throw). Shot 5's macro framing depends on this.

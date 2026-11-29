@@ -16,8 +16,13 @@ and the Implementation notes at the end), then `TODOS.md`.
   speed), a 45-minute continuous run, a rolling-shutter calibration render and a
   STROBE crop diff on an s04 or s06 frame, then projects the total against the
   134 h budget. See the Milestones section of the design doc.
-- This repo is meant to run on the Windows GPU PC too. The Mac (M2 Air, Metal)
-  had a Metal render sit idle for 9+ minutes once; CPU renders worked.
+- **2026-11-28: M0 ran on the Windows PC and passed; the PC is now the render
+  machine** (RTX 3060 Laptop 6 GB, OptiX, Blender 5.3.0). Projection 30.1 h vs
+  the 134 h budget; peak GPU memory 2.8 GB. Driver: `scripts/m0/run_m0.py`;
+  open items from M0 are in TODOS.md. The Mac (M2 Air, Metal) is for editing
+  and previews; it once had a Metal render sit idle for 9+ minutes.
+- EXRs are trimmed at render time to the layers comp needs (half, DWAA), about
+  25 GB for the film instead of about 100 GB.
 
 ## Setup (Windows)
 
