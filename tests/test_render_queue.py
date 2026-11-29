@@ -46,6 +46,43 @@ def test_expected_outputs(cam, tmp_path):
     assert rq.expected_outputs(eevee, tmp_path)[0][1] == rq.MAIN_LAYERS_EEVEE
 
 
+def test_finalize_keeps_only_required_layers_as_half(tmp_path):
+    """Blender writes every denoising pass (roughness, depth, specular albedo, float32
+    normals); finalize keeps only the layers comp and the queue need, all half float."""
+    part = tmp_path / "f.exr.part"
+    chans = {}
+    rng = np.random.default_rng(1)
+    for name in ("ViewLayer.Combined", "ViewLayer.Combined_STROBE", "ViewLayer.Combined_WORK",
+                 "ViewLayer.Denoising Albedo", "ViewLayer.Denoising Specular Albedo"):
+        chans[name] = rng.random((H, W, 3)).astype(np.float16)
+    for c in "XYZ":
+        chans[f"ViewLayer.Denoising Normal.{c}"] = rng.random((H, W)).astype("f")
+    chans["ViewLayer.Denoising Roughness.X"] = rng.random((H, W)).astype("f")
+    chans["ViewLayer.Denoising Depth.Z"] = rng.random((H, W)).astype("f")
+    OpenEXR.File({"compression": OpenEXR.DWAA_COMPRESSION, "type": OpenEXR.scanlineimage},
+                 {k: v.copy() for k, v in chans.items()}).write(str(part))
+    final = tmp_path / "f.exr"
+    assert rq.finalize(part, final, rq.STROBE_LAYERS)
+    assert not part.exists()
+    with OpenEXR.File(str(final)) as x:
+        got = {k: np.array(c.pixels) for p in x.parts for k, c in p.channels.items()}
+    names = set(got)
+    assert not any("Roughness" in n or "Depth" in n or "Specular" in n for n in names)
+    assert not any(n.startswith("ViewLayer.Combined_WORK") for n in names)
+    assert not any(n == "ViewLayer.Combined" or n.startswith("ViewLayer.Combined.") for n in names)
+    assert rq.exr_is_valid(final, rq.STROBE_LAYERS)
+    assert all(v.dtype == np.float16 for v in got.values())
+    np.testing.assert_allclose(got["ViewLayer.Denoising Normal.X"].astype("f"),
+                               chans["ViewLayer.Denoising Normal.X"], atol=2e-3)
+
+
+def test_finalize_refuses_a_part_missing_a_required_layer(tmp_path):
+    part = tmp_path / "g.exr.part"
+    write_exr(part, ["ViewLayer.Combined_STROBE"])
+    assert not rq.finalize(part, tmp_path / "g.exr", rq.STROBE_LAYERS)
+    assert not (tmp_path / "g.exr").exists()
+
+
 def test_valid_truncated_and_incomplete_exrs(tmp_path):
     good = tmp_path / "good.exr"
     write_exr(good, rq.MAIN_LAYERS_CYCLES)
@@ -223,8 +260,18 @@ def test_os_lock_held_by_another_process_refuses(cam, tmp_path):
     finally:
         holder.kill()
         holder.wait()
-    # a stale lock file from a dead process (or a reused pid) never blocks
-    (out / ".lock").write_text(str(os.getpid()))
+    # a stale lock file from a dead process (or a reused pid) never blocks.
+    # Windows drops a killed process's handle and byte-range lock asynchronously,
+    # so wait for the file to become writable before planting the stale pid.
+    import time
+    for _ in range(100):
+        try:
+            (out / ".lock").write_text(str(os.getpid()))
+            break
+        except PermissionError:
+            time.sleep(0.05)
+    else:
+        raise AssertionError("lock file never released by the killed holder")
     h = rq.try_lock(out / ".lock")
     assert h is not None
     rq.release_lock(h)
@@ -243,6 +290,24 @@ def test_hung_worker_is_killed_and_retried(cam, tmp_path):
     assert time.time() - t0 < 20
     assert len(calls.read_text().split()) == 2
     assert "stalled" in (tmp_path / "logs" / "s02.jsonl").read_text()
+
+
+def test_relative_paths_reach_the_worker_absolute(cam, tmp_path, monkeypatch):
+    """Blender resolves a relative output path against the drive root on Windows,
+    not the queue's cwd, so the worker must only ever see absolute paths."""
+    _baked_shot(cam, tmp_path)
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+
+    def fake_run_chunk(args, blend, sidecars, chunk, out_dir, stamps, bake, log):
+        seen.update(blend=blend, out=out_dir, logs=Path(args.logs))
+        return [], 0, []
+
+    monkeypatch.setattr(rq, "run_chunk", fake_run_chunk)
+    rq.main(["--shot", "s02", "--blend", "s02.blend", "--meta", "meta", "--out", "out", "--logs", "logs",
+             "--no-caffeinate"])
+    assert all(p.is_absolute() for p in seen.values()), seen
+    assert seen["out"] == tmp_path / "out" / "s02"
 
 
 def test_one_failing_chunk_does_not_stop_the_rest(cam, tmp_path):

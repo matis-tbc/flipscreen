@@ -90,11 +90,41 @@ def replace_retry(src: Path, dst: Path, tries: int = 20, delay: float = 0.25):
             time.sleep(delay)
 
 
+def _wanted(name: str, layers) -> bool:
+    return any(name == p or name.startswith(p + ".") for p in layers)
+
+
+def slim_exr(src: Path, dst: Path, layers) -> None:
+    """Rewrite src to dst with only the channels of `layers`, half float, DWAA.
+
+    Cycles' denoising_store_passes also writes roughness, depth and specular
+    albedo, and normals as float32; comp reads none of those, and they were
+    about 2/3 of every file in M0 (48 MB -> 17 MB on an s04 frame)."""
+    import numpy as np
+    import OpenEXR
+    keep = {}
+    with OpenEXR.File(str(src)) as x:
+        for p in x.parts:
+            for k, ch in p.channels.items():
+                if _wanted(k, layers):
+                    keep[k] = np.asarray(ch.pixels).astype(np.float16)
+    OpenEXR.File({"compression": OpenEXR.DWAA_COMPRESSION, "type": OpenEXR.scanlineimage}, keep).write(str(dst))
+
+
 def finalize(part: Path, final: Path, layers) -> bool:
-    """Rename a finished .part to its final name only if it reads back complete."""
+    """Trim a finished .part to the layers it must carry, then rename it to its
+    final name, only if it reads back complete."""
     if not exr_is_valid(part, layers):
         return False
-    replace_retry(part, final)
+    slim = Path(str(part) + ".slim")
+    try:
+        slim_exr(part, slim, layers)
+        if not exr_is_valid(slim, layers):
+            return False
+        replace_retry(slim, final)
+    finally:
+        slim.unlink(missing_ok=True)
+    part.unlink(missing_ok=True)
     return True
 
 
@@ -342,6 +372,11 @@ def run_chunk(args, blend, sidecars, chunk, out_dir, stamps, bake, log):
 
 def main(argv=None):
     args = parse(argv)
+    # Blender resolves relative paths against the drive root on Windows, not our
+    # cwd: hand the worker absolute paths only
+    for k in ("meta", "out", "logs", "blend"):
+        if getattr(args, k):
+            setattr(args, k, str(Path(getattr(args, k)).resolve()))
     maybe_caffeinate(args)
     meta = Path(args.meta) / args.shot
     out_dir = Path(args.out) / args.shot
